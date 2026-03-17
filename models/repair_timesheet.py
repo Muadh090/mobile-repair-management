@@ -1,4 +1,5 @@
-from odoo import models, fields, api
+from odoo import models, fields, api, _
+from odoo.exceptions import UserError
 
 class RepairTimesheetLine(models.Model):
     _name = 'repair.timesheet'
@@ -17,6 +18,11 @@ class RepairTimesheetLine(models.Model):
     
     @api.model
     def create(self, vals):
+        if vals.get('job_card_id'):
+            job = self.env['job.card'].browse(vals['job_card_id'])
+            if job.state == 'completed':
+                raise UserError(_('Cannot add timesheets to a completed job card.'))
+
         record = super(RepairTimesheetLine, self).create(vals)
         
         # Create analytic line if billable
@@ -36,3 +42,13 @@ class RepairTimesheetLine(models.Model):
             record.analytic_line_id = analytic_line.id
         
         return record
+
+    def write(self, vals):
+        if any(line.job_card_id.state == 'completed' for line in self):
+            raise UserError(_('Cannot modify timesheets on a completed job card.'))
+        return super().write(vals)
+
+    def unlink(self):
+        if any(line.job_card_id.state == 'completed' for line in self):
+            raise UserError(_('Cannot delete timesheets on a completed job card.'))
+        return super().unlink()

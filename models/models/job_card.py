@@ -126,13 +126,15 @@ class JobCard(models.Model):
     # Computed Fields
     @api.depends(
         'service_ids.price', 'service_ids.quantity',
+        'service_ids.price_total',
         'part_ids.unit_price', 'part_ids.quantity', 'part_ids.condition_status',
+        'part_ids.price_total',
     )
     def _compute_totals(self):
         for record in self:
-            service_total = sum((l.price or 0.0) * (l.quantity or 0.0) for l in record.service_ids)
+            service_total = sum((l.price_total or 0.0) for l in record.service_ids)
             billable_parts = record.part_ids.filtered(lambda l: l.condition_status != 'condemned')
-            part_total = sum((l.unit_price or 0.0) * (l.quantity or 0.0) for l in billable_parts)
+            part_total = sum((l.price_total or 0.0) for l in billable_parts)
             record.service_total = service_total
             record.part_total = part_total
             record.subtotal = service_total + part_total
@@ -185,6 +187,18 @@ class JobCard(models.Model):
         if vals.get('name', _('New')) == _('New'):
             vals['name'] = self.env['ir.sequence'].next_by_code('job.card') or _('New')
         return super().create(vals)
+
+    def write(self, vals):
+        for record in self:
+            if record.state == 'completed':
+                raise UserError(_('Completed job cards are locked and cannot be modified.'))
+        return super().write(vals)
+
+    def unlink(self):
+        for record in self:
+            if record.state == 'completed':
+                raise UserError(_('Completed job cards are locked and cannot be deleted.'))
+        return super().unlink()
     
     # Business Methods
     def action_mark_requested(self):
@@ -200,12 +214,30 @@ class JobCard(models.Model):
             'quotation_valid_until': fields.Date.today() + timedelta(days=7),
             'is_quotation_sent': True,
         })
-        try:
-            report_action = self.env.ref('mobile_repair_management.action_job_card_report_template')
-        except ValueError:
-            report_action = self.env['ir.actions.report']._get_report_from_name('mobile_repair_management.report_job_card_quotation')
-            if not report_action:
-                raise UserError(_('Quotation report definition is missing. Please upgrade the module.'))
+
+        # Robust lookup: XML ID -> report_name lookup -> self-heal by creating action.
+        report_action = self.env.ref(
+            'mobile_repair_management.action_job_card_report_template',
+            raise_if_not_found=False,
+        )
+        if not report_action:
+            report_action = self.env['ir.actions.report']._get_report_from_name(
+                'mobile_repair_management.report_job_card_quotation'
+            )
+        if not report_action:
+            report_action = self.env['ir.actions.report'].sudo().search([
+                ('model', '=', 'job.card'),
+                ('report_name', '=', 'mobile_repair_management.report_job_card_quotation'),
+            ], limit=1)
+        if not report_action:
+            report_action = self.env['ir.actions.report'].sudo().create({
+                'name': 'Job Card / Quotation',
+                'model': 'job.card',
+                'report_type': 'qweb-pdf',
+                'report_name': 'mobile_repair_management.report_job_card_quotation',
+                'report_file': 'mobile_repair_management.report_job_card_quotation',
+                'print_report_name': "'Job Card - %s' % (object.name)",
+            })
         return report_action.report_action(self)
     
     def action_customer_approve(self):

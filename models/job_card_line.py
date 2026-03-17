@@ -16,7 +16,9 @@ class JobCardServiceLine(models.Model):
     @api.depends('price', 'quantity')
     def _compute_total(self):
         for line in self:
-            line.price_total = line.price * line.quantity
+            currency = line.currency_id or (line.job_card_id and line.job_card_id.currency_id)
+            amount = (line.price or 0.0) * (line.quantity or 0.0)
+            line.price_total = currency.round(amount) if currency else amount
 
     @api.onchange('service_id', 'job_card_id')
     def _onchange_service_id_set_price(self):
@@ -49,6 +51,8 @@ class JobCardServiceLine(models.Model):
         for vals in vals_list:
             if vals.get('job_card_id') and vals.get('service_id'):
                 job = JobCard.browse(vals['job_card_id'])
+                if job.state == 'completed':
+                    raise UserError(_('Cannot add services to a completed job card.'))
                 service = Service.browse(vals['service_id'])
 
                 if not vals.get('description'):
@@ -63,6 +67,9 @@ class JobCardServiceLine(models.Model):
         return super().create(vals_list)
 
     def write(self, vals):
+        if any(line.job_card_id.state == 'completed' for line in self):
+            raise UserError(_('Cannot modify services on a completed job card.'))
+
         vals = dict(vals)
         if 'service_id' in vals and vals.get('service_id') and (('price' not in vals) or not vals.get('price')):
             service = self.env['repair.service'].browse(vals['service_id'])
@@ -76,6 +83,11 @@ class JobCardServiceLine(models.Model):
             return True
 
         return super().write(vals)
+
+    def unlink(self):
+        if any(line.job_card_id.state == 'completed' for line in self):
+            raise UserError(_('Cannot remove services from a completed job card.'))
+        return super().unlink()
 
 class JobCardPartLine(models.Model):
     _name = 'job.card.part.line'
@@ -112,7 +124,9 @@ class JobCardPartLine(models.Model):
     @api.depends('unit_price', 'quantity')
     def _compute_total(self):
         for line in self:
-            line.price_total = line.unit_price * line.quantity
+            currency = line.currency_id or (line.job_card_id and line.job_card_id.currency_id)
+            amount = (line.unit_price or 0.0) * (line.quantity or 0.0)
+            line.price_total = currency.round(amount) if currency else amount
 
     @api.onchange('product_id', 'job_card_id')
     def _onchange_product_id_set_price(self):
@@ -219,6 +233,11 @@ class JobCardPartLine(models.Model):
 
         default_status = self.env.context.get('default_condition_status')
         for vals in vals_list:
+            if vals.get('job_card_id'):
+                job = self.env['job.card'].browse(vals['job_card_id'])
+                if job.state == 'completed':
+                    raise UserError(_('Cannot add parts to a completed job card.'))
+
             if default_status and not vals.get('condition_status'):
                 vals['condition_status'] = default_status
 
@@ -238,6 +257,9 @@ class JobCardPartLine(models.Model):
         return records
 
     def write(self, vals):
+        if any(line.job_card_id.state == 'completed' for line in self):
+            raise UserError(_('Cannot modify parts on a completed job card.'))
+
         vals = dict(vals)
         status_in_vals = vals.get('condition_status')
         if status_in_vals == 'condemned' and not vals.get('condition_date'):
@@ -270,6 +292,11 @@ class JobCardPartLine(models.Model):
         if condemned_lines:
             condemned_lines._create_condemned_move()
         return res
+
+    def unlink(self):
+        if any(line.job_card_id.state == 'completed' for line in self):
+            raise UserError(_('Cannot remove parts from a completed job card.'))
+        return super().unlink()
 
 
 class StockMove(models.Model):
